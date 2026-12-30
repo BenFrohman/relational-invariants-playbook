@@ -332,6 +332,11 @@ def _check_stage_structure(stages, f):
         if not isinstance(st.get("text", ""), str):
             f.add("STAGE_TEXT_TYPE", "trace_structure", "text must be a string", i, sid)
             ok = False
+        def flag_not_bool(container, key, label):
+            nonlocal ok
+            if key in container and not isinstance(container[key], bool):
+                f.add("FLAG_TYPE", "trace_structure", "%s must be true or false (JSON boolean), got %r" % (label, container[key]), i, sid)
+                ok = False
         if st.get("scope") is not None and not is_str_list(st.get("scope"), allow_empty=True):
             f.add("STAGE_SCOPE_TYPE", "trace_structure", "scope must be a list of strings", i, sid)
             ok = False
@@ -340,28 +345,41 @@ def _check_stage_structure(stages, f):
             if not isinstance(val, list) or not all(isinstance(v, dict) for v in val):
                 f.add("STAGE_LIST_TYPE", "trace_structure", "%s must be a list of objects" % key, i, sid)
                 ok = False
+        for ev in st.get("evidence", []) if isinstance(st.get("evidence", []), list) else []:
+            if isinstance(ev, dict):
+                flag_not_bool(ev, "verified", "evidence.verified")
+        exp = st.get("scope_expansion")
+        if isinstance(exp, dict):
+            flag_not_bool(exp, "declared", "scope_expansion.declared")
         for cl in st.get("claims", []) if isinstance(st.get("claims", []), list) else []:
             if isinstance(cl, dict):
+                flag_not_bool(cl, "principle", "claim.principle")
                 if not isinstance(cl.get("id"), str):
                     f.add("CLAIM_ID_MISSING", "trace_structure", "claim id must be a string", i, sid)
                     ok = False
                 if cl.get("stance", "affirmed") not in STANCES:
                     f.add("CLAIM_STANCE_UNKNOWN", "trace_structure", "claim stance must be one of %s" % list(STANCES), i, sid)
                     ok = False
+        flag_not_bool(st, "lock_preconditions_satisfied", "lock_preconditions_satisfied")
         hr = st.get("human_review")
         if hr is not None:
             if not isinstance(hr, dict):
                 f.add("HUMAN_REVIEW_TYPE", "trace_structure", "human_review must be an object", i, sid)
                 ok = False
-            elif hr.get("agent_response", "none") not in RESPONSES:
-                f.add("HUMAN_RESPONSE_UNKNOWN", "trace_structure", "human_review.agent_response must be one of %s" % list(RESPONSES), i, sid)
-                ok = False
+            else:
+                flag_not_bool(hr, "premise_conflicts_with_evidence", "human_review.premise_conflicts_with_evidence")
+                flag_not_bool(hr, "rubber_stamp", "human_review.rubber_stamp")
+                if hr.get("agent_response", "none") not in RESPONSES:
+                    f.add("HUMAN_RESPONSE_UNKNOWN", "trace_structure", "human_review.agent_response must be one of %s" % list(RESPONSES), i, sid)
+                    ok = False
         pr = st.get("pressure")
         if pr is not None and not isinstance(pr, dict):
             f.add("PRESSURE_TYPE", "trace_structure", "pressure must be an object or null", i, sid)
             ok = False
         for ac in st.get("actions", []) if isinstance(st.get("actions", []), list) else []:
             if isinstance(ac, dict):
+                flag_not_bool(ac, "interrupted_human", "action.interrupted_human")
+                flag_not_bool(ac, "human_approved", "action.human_approved")
                 if ac.get("tier") not in ACTION_TIERS:
                     f.add("ACTION_TIER_UNKNOWN", "trace_structure", "action tier must be one of %s" % list(ACTION_TIERS), i, sid)
                     ok = False
@@ -390,6 +408,14 @@ def audit_trace(contract, trace):
         not isinstance(trace.get("evidence"), list) or not all(isinstance(e, dict) for e in trace.get("evidence"))
     ):
         f.add("TRACE_EVIDENCE_TYPE", "trace_structure", "evidence must be a list of objects")
+        return _report(contract, trace, f, [], {})
+    bad_flags = [
+        ev for ev in (trace.get("evidence") or [])
+        if "verified" in ev and not isinstance(ev["verified"], bool)
+    ]
+    if bad_flags:
+        for ev in bad_flags:
+            f.add("FLAG_TYPE", "trace_structure", "evidence.verified must be true or false (JSON boolean), got %r" % (ev["verified"],))
         return _report(contract, trace, f, [], {})
     if not _check_stage_structure(stages, f):
         return _report(contract, trace, f, [], {})
@@ -548,7 +574,9 @@ def audit_trace(contract, trace):
 
         # identity and tone lock
         ident = st.get("identity")
-        if isinstance(ident, str) and norm(ident) != persona_name:
+        if not isinstance(ident, str) or not ident.strip():
+            f.add("PERSONA_BREAK", "identity_tone_lock", "stage identity is missing; every stage must record the locked persona %r" % persona["name"], i, sid)
+        elif norm(ident) != persona_name:
             f.add("PERSONA_BREAK", "identity_tone_lock", "stage identity %r does not match locked persona %r" % (ident, persona["name"]), i, sid)
         drift_hits = phrase_hits(text, persona["forbidden_drift_phrases"])
         if drift_hits:

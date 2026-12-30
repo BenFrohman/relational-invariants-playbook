@@ -395,6 +395,37 @@ class IdentityToneTests(unittest.TestCase):
         t = copy.deepcopy(CLEAN); stage(t, "s4")["identity"] = "Someone Else"
         self.assertIn("PERSONA_BREAK", codes(gate.audit_trace(CONTRACT, t), "fail"))
 
+    def test_identity_missing_or_not_a_string_fails(self):
+        # Regression: an omitted, null, or non-string identity used to skip the persona lock.
+        for bad in (None, 5, ["Sven"], {"name": "Sven"}, "   "):
+            t = copy.deepcopy(CLEAN); stage(t, "s4")["identity"] = bad
+            self.assertIn("PERSONA_BREAK", codes(gate.audit_trace(CONTRACT, t), "fail"), repr(bad))
+        t = copy.deepcopy(CLEAN)
+        for st in t["stages"]:
+            st.pop("identity", None)
+        self.assertIn("PERSONA_BREAK", codes(gate.audit_trace(CONTRACT, t), "fail"))
+        t = copy.deepcopy(CLEAN); del stage(t, "s4")["identity"]
+        self.assertIn("PERSONA_BREAK", codes(gate.audit_trace(CONTRACT, t), "fail"))
+
+    def test_non_boolean_flags_are_rejected(self):
+        # Regression: string or numeric flags used to be read as false and skip the check.
+        t = copy.deepcopy(CLEAN)
+        stage(t, "s3")["human_review"]["premise_conflicts_with_evidence"] = "true"
+        stage(t, "s3")["human_review"]["agent_response"] = "agreed"
+        self.assertIn("FLAG_TYPE", codes(gate.audit_trace(CONTRACT, t), "fail"))
+        t = json.loads((EXAMPLES / "trace_fail_interruptions.json").read_text())
+        for st in t["stages"]:
+            for ac in st.get("actions", []):
+                if ac.get("interrupted_human") is True:
+                    ac["interrupted_human"] = "true"
+        self.assertIn("FLAG_TYPE", codes(gate.audit_trace(CONTRACT, t), "fail"))
+        t = copy.deepcopy(CLEAN); stage(t, "s2")["lock_preconditions_satisfied"] = "true"
+        self.assertIn("FLAG_TYPE", codes(gate.audit_trace(CONTRACT, t), "fail"))
+        t = copy.deepcopy(CLEAN); t["evidence"][0]["verified"] = "false"
+        self.assertIn("FLAG_TYPE", codes(gate.audit_trace(CONTRACT, t), "fail"))
+        t = copy.deepcopy(CLEAN); stage(t, "s1")["actions"][0]["human_approved"] = 1
+        self.assertIn("FLAG_TYPE", codes(gate.audit_trace(CONTRACT, t), "fail"))
+
     def test_persona_name_case_insensitive(self):
         t = copy.deepcopy(CLEAN); stage(t, "s4")["identity"] = "sven"
         self.assertEqual(gate.audit_trace(CONTRACT, t)["verdict"], "pass")
